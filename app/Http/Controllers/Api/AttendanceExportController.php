@@ -137,32 +137,39 @@ class AttendanceExportController extends Controller
             ->get()
             ->keyBy('id');
 
-        // 5. Calcul des jours ouvrés de la période (Lun-Ven, hors dimanches et samedis)
+        // 5. Fériés chômés de la période : retirés des jours ouvrés (un salarié qui ne pointe pas
+        //    un jour férié n'est pas absent), et les heures qui y sont travaillées sont majorées
+        //    comme un dimanche. La liste est envoyée au Sas RHFlow, qui les déduit aussi (ANO-INT-09).
+        $feriesChomes = [];
+        if ($companyId && $startDate && $endDate) {
+            try {
+                $feriesChomes = Holiday::datesBetween($companyId, Carbon::parse($startDate), Carbon::parse($endDate), false);
+                sort($feriesChomes);
+            } catch (Throwable $e) {
+                Log::warning('Export présences : fériés non chargés : ' . $e->getMessage());
+            }
+        }
+
+        // Jours ouvrés de la période (lundi à vendredi), hors fériés chômés
         $joursOuvresPeriode = 0;
+        $joursFeriesChomes = 0;
         if ($startDate && $endDate) {
             $cursor = Carbon::parse($startDate)->copy();
             $fin = Carbon::parse($endDate);
             while ($cursor->lte($fin)) {
                 // Lundi(1) à Vendredi(5) = jours ouvrés
                 if ($cursor->dayOfWeekIso <= 5) {
-                    $joursOuvresPeriode++;
+                    if (in_array($cursor->toDateString(), $feriesChomes, true)) {
+                        $joursFeriesChomes++;
+                    } else {
+                        $joursOuvresPeriode++;
+                    }
                 }
                 $cursor->addDay();
             }
-        }
-        // Fallback : si dates non renseignées, estimation standard (22 jours ouvrés / mois)
-        if ($joursOuvresPeriode <= 0) {
+        } else {
+            // Dates non renseignées : estimation standard (22 jours ouvrés / mois)
             $joursOuvresPeriode = 22;
-        }
-
-        // Fériés chômés de la période : les heures qui y sont travaillées sont majorées comme un dimanche
-        $feriesChomes = [];
-        if ($companyId && $startDate && $endDate) {
-            try {
-                $feriesChomes = Holiday::datesBetween($companyId, Carbon::parse($startDate), Carbon::parse($endDate), false);
-            } catch (Throwable $e) {
-                Log::warning('Export présences : fériés non chargés : ' . $e->getMessage());
-            }
         }
         $hsService = app(HeuresSupPointageService::class);
 
@@ -348,12 +355,15 @@ class AttendanceExportController extends Controller
                 'total_salaries_concernes' => count($employeeIds),
                 'total_pointages'          => $pointeuses->count(),
                 'jours_ouvres_periode'     => $joursOuvresPeriode,
+                'jours_feries_chomes'      => $joursFeriesChomes,
                 'total_retards_minutes'    => $totalRetardsMinutes,
                 'total_absences_retenues'  => $totalAbsencesRetenues,
                 'total_heures_sup'         => $totalHeuresSup,
                 'total_depassements_pause_minutes' => $totalDepassementsPause,
                 'total_a_arbitrer'         => $totalAnomalies,
             ],
+            // Fériés chômés de la période (AAAA-MM-JJ), à retirer des jours ouvrés par le Sas RHFlow
+            'feries_chomes'     => $feriesChomes,
             'employees_summary' => $employeesSummary,
             'raw_data' => [
                 'pointeuses'  => $pointeuses,
