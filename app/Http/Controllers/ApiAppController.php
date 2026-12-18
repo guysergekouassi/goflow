@@ -2022,6 +2022,11 @@ class ApiAppController extends Controller
             $demande->file_path = $enregistrerPieceJointe('req_' . time());
             $demande->save();
 
+            \App\Services\AlerteDemandeService::nouvelleDemande(
+                $employee, $user->id, $category, (string) $demande->id, Demande::class, $demande->id,
+                $request->start_date, $request->end_date, $request->leave_reason
+            );
+
             return response()->json([
                 'status' => true,
                 'message' => 'Demande de ' . ($category === 'pret' ? 'prêt' : 'autre') . ' soumise avec succès',
@@ -2055,6 +2060,12 @@ class ApiAppController extends Controller
             // La table leaves n'a pas de colonne pour le justificatif : il est retrouvé
             // par son nom de fichier (cf. pieceJointeAbsence)
             $enregistrerPieceJointe('absence_' . $leave->id);
+
+            // Les absences figurent dans la liste « Demandes » sous la référence « L_<id> »
+            \App\Services\AlerteDemandeService::nouvelleDemande(
+                $employee, $user->id, 'absence', 'L_' . $leave->id, Leave::class, $leave->id,
+                $request->start_date, $request->end_date, $request->leave_reason
+            );
 
             return response()->json([
                 'status' => true,
@@ -2155,6 +2166,11 @@ class ApiAppController extends Controller
         $demande->company_id = $emp->company_id;
 
         $demande->save();
+
+        \App\Services\AlerteDemandeService::nouvelleDemande(
+            $emp, $user->id, $request->category_demande, (string) $demande->id, Demande::class, $demande->id,
+            $request->date_debut, $request->date_fin, $request->motif
+        );
 
         return response()->json([
             'status' => true,
@@ -2421,6 +2437,11 @@ class ApiAppController extends Controller
 
             $demande->company_id = $emp->company_id;
             $demande->save();
+
+            \App\Services\AlerteDemandeService::nouvelleDemande(
+                $emp, $user->id, $request->category_demande, (string) $demande->id, Demande::class, $demande->id,
+                $demande->start_date, $demande->end_date, $demande->demande_reason
+            );
 
             return response()->json([
                 'status' => true,
