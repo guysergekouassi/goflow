@@ -37,7 +37,33 @@ use Illuminate\Support\Facades\Auth;
 
 class CompanyController extends Controller
 {
-    /**   
+    /**
+     * Société du compte connecté : par company_id, sinon celle qui le désigne comme responsable
+     * (company_id est alors réparé). Null si la société a été supprimée.
+     */
+    private function societeDuCompte(): ?Company
+    {
+        $user = Auth::user();
+        $company = Company::find($user->company_id) ?? Company::where('user_id', $user->id)->first();
+
+        if ($company && (int) $user->company_id !== (int) $company->id) {
+            $user->forceFill(['company_id' => $company->id])->save();
+        }
+
+        return $company;
+    }
+
+    /** Compte dont la société a été supprimée : il n'a plus rien à afficher. */
+    private function deconnecterSansSociete()
+    {
+        Auth::logout();
+        request()->session()->invalidate();
+        request()->session()->regenerateToken();
+
+        return redirect()->route('login')->withErrors(['email' => \App\Support\EtatCompte::MESSAGE_SANS_SOCIETE]);
+    }
+
+    /**
      * Dashboard de l'entreprise
      */
     public function dashboard()
@@ -54,8 +80,11 @@ class CompanyController extends Controller
 
         } else {
 
-            $companyId = Auth::user()->company_id;
-            $company = Company::find($companyId);
+            $company = $this->societeDuCompte();
+            if (!$company) {
+                return $this->deconnecterSansSociete();
+            }
+            $companyId = $company->id;
             if ($company->industry == null) {
                 return redirect()->route('company.settings.config');
             }

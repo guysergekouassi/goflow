@@ -54,10 +54,13 @@ class LoginController extends Controller
             ]);
         }
 
-        // Compte désactivé, ou fiche salarié désactivée (départ) : pas de connexion
-        if (!$user->isActive || \App\Support\EtatCompte::motifBlocage($user)) {
+        // Compte désactivé, fiche salarié désactivée (départ) ou société supprimée : pas de connexion
+        $motif = !$user->isActive
+            ? \App\Support\EtatCompte::MESSAGE_DESACTIVE
+            : \App\Support\EtatCompte::motifBlocage($user);
+        if ($motif) {
             throw ValidationException::withMessages([
-                'email' => [\App\Support\EtatCompte::MESSAGE_DESACTIVE],
+                'email' => [$motif],
             ]);
         }
 

@@ -11,6 +11,7 @@ use App\Models\LotAcces;
 use App\Models\Plan;
 use App\Models\User;
 use App\Services\NotificationService;
+use App\Support\EtatCompte;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -88,6 +89,10 @@ class ProvisionnementRhflowService
             // Mêmes accès que dans RHFlow : identifiant, e-mail et mot de passe du compte responsable
             // (reçu sous forme d'empreinte bcrypt, jamais en clair). À défaut : identifiant tiré du nom
             // et mot de passe provisoire, à retrouver dans le récapitulatif des accès.
+            $this->reprendreAuxComptesSansSociete([
+                'username' => $d['admin_identifiant'] ?? null,
+                'email'    => $this->emailValide($d['admin_email'] ?? $email),
+            ]);
             $identifiant = $this->identifiantDisponible($d['admin_identifiant'] ?? null)
                 ?? $this->identifiants->identifiantDepuisNom($d['nom']);
             $empreinte   = $this->empreinteBcrypt($d['admin_mot_de_passe_hash'] ?? null);
@@ -181,6 +186,11 @@ class ProvisionnementRhflowService
         }
 
         return DB::transaction(function () use ($company, $d, $empreinte, $responsable) {
+            $this->reprendreAuxComptesSansSociete([
+                'username' => $d['admin_identifiant'] ?? null,
+                'email'    => $this->emailValide($d['admin_email'] ?? null),
+            ], $responsable->id);
+
             $modifs = ['password' => $empreinte, 'must_change_password' => false];
 
             $identifiant = trim((string) ($d['admin_identifiant'] ?? ''));
@@ -251,6 +261,7 @@ class ProvisionnementRhflowService
                         $user = $employee->user_id ? User::find($employee->user_id) : null;
                         if ($user) {
                             // Identifiant et mot de passe d'un compte existant : jamais modifiés
+                            $this->reprendreAuxComptesSansSociete(['email' => $attributs['email']], $user->id);
                             $user->forceFill([
                                 'name'      => $attributs['name'],
                                 'email'     => $this->emailDisponible($attributs['email'], $user->id) ?? $user->email,
@@ -360,6 +371,7 @@ class ProvisionnementRhflowService
     {
         $identifiant = $this->identifiants->identifiantDepuisNom($attributs['name']);
         $motDePasse  = $this->identifiants->motDePasseProvisoire();
+        $this->reprendreAuxComptesSansSociete(['email' => $attributs['email']]);
         $email       = $this->emailDisponible($attributs['email']);
 
         $user = new User();
@@ -503,6 +515,46 @@ class ProvisionnementRhflowService
         }
 
         return $plan;
+    }
+
+    /**
+     * Mêmes accès que dans RHFlow : l'identifiant ou l'e-mail venu de RHFlow peut être retenu par
+     * un ancien compte GPFlow dont la société a été supprimée (EtatCompte::sansSociete). Ce compte
+     * ne peut plus servir : il est désactivé, son identifiant archivé (« SIHE98-ancien479 ») et son
+     * e-mail retiré, pour que le compte ouvert depuis RHFlow les reprenne. Un compte rattaché à une
+     * société existante n'est jamais touché : le compte RHFlow reçoit alors un autre identifiant.
+     *
+     * @param  array<string, ?string>  $acces  colonne (username, email) => valeur venue de RHFlow
+     */
+    private function reprendreAuxComptesSansSociete(array $acces, ?int $saufUserId = null): void
+    {
+        foreach ($acces as $colonne => $valeur) {
+            $valeur = trim((string) $valeur);
+            if ($valeur === '') {
+                continue;
+            }
+
+            $titulaire = User::where($colonne, $valeur)
+                ->when($saufUserId, fn ($q) => $q->where('id', '!=', $saufUserId))
+                ->first();
+            if (!$titulaire || !EtatCompte::sansSociete($titulaire)) {
+                continue;
+            }
+
+            $suffixe = '-ancien' . $titulaire->id;
+            $modifs  = ['email' => null, 'is_active' => 0, 'updated_at' => now()];
+            if ($titulaire->username !== null && $titulaire->username !== '') {
+                $modifs['username'] = substr($titulaire->username, 0, 50 - strlen($suffixe)) . $suffixe;
+            }
+            DB::table('users')->where('id', $titulaire->id)->update($modifs);
+
+            Log::info('Provisionnement RHFlow : accès repris à un compte dont la société a été supprimée', [
+                'user_id'            => $titulaire->id,
+                'ancien_identifiant' => $titulaire->username,
+                'company_id'         => $titulaire->company_id,
+                'repris'             => $colonne,
+            ]);
+        }
     }
 
     /**

@@ -74,11 +74,21 @@ class SettingsController extends Controller
         }
 
         $user = Auth::user();
-        $company = Company::find($user->company_id);
-        
+        $company = Company::find($user->company_id) ?? Company::where('user_id', $user->id)->first();
+
+        if (!$company) {
+            // Société supprimée : le compte n'a plus rien à configurer
+            Auth::logout();
+            request()->session()->invalidate();
+            request()->session()->regenerateToken();
+
+            return redirect()->route('login')->withErrors(['email' => \App\Support\EtatCompte::MESSAGE_SANS_SOCIETE]);
+        }
+
+        $user->company_id = $company->id;
         $user->config_company = 1;
         $user->save();
-        
+
         if($company->industry == null){
             return redirect()->back()->with('error', 'Veuillez configurer le secteur d\'activité de votre entreprise.');
         }else{
